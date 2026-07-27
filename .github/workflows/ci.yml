@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  calidad:
+    name: Lint y pruebas
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check .
+      - name: Pruebas
+        run: uv run pytest
+
+  evaluacion:
+    name: Evaluación del agente con umbral
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: calidad
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+
+      # La línea base corre siempre: no necesita credenciales y es el control
+      # del experimento. Si su recall cae, el warehouse de prueba cambió y las
+      # métricas del modelo dejaron de ser comparables entre commits.
+      - name: Línea base determinista
+        run: uv run python -m evals.evaluar --proveedor heuristico
+
+      # El agente real solo corre cuando hay credencial configurada en el
+      # repositorio. El umbral corta el build: una evaluación que solo informa
+      # es un reporte que nadie lee.
+      - name: Agente Claude
+        if: ${{ env.ANTHROPIC_API_KEY != '' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.evaluar --proveedor claude
+
+      - name: Publicar métricas
+        if: always()
+        run: uv run python -m evals.evaluar --proveedor heuristico --json > metricas.json || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: metricas-evaluacion
+          path: metricas.json
+          retention-days: 30

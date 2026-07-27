@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
+.ruff_cache/
+
+# Artefactos: se regeneran con `uv run python -m evals.evaluar`
+evals/*.duckdb
+metricas.json
+reporte.md

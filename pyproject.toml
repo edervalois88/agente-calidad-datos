@@ -1,0 +1,28 @@
+[project]
+name = "agente-calidad-datos"
+version = "0.1.0"
+description = "Agente de calidad de datos: audita un warehouse, propone remediación y genera la prueba que evita la reincidencia. Con guardas y evaluación con umbral en CI."
+readme = "README.md"
+requires-python = ">=3.12"
+# Sin SDKs: la llamada a la API es una petición HTTP con urllib.
+dependencies = [
+    "duckdb>=1.5.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.14.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
