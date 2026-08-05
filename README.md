@@ -5,10 +5,18 @@ verifica y sugiere la prueba de dbt que evita la reincidencia. Nada de lo que
 propone se acepta por confianza: cada hallazgo pasa por guardas y por una
 ejecución real contra el esquema antes de llegar a un humano.
 
+El mismo repositorio incluye un **autoservicio de datos**: una pregunta en
+lenguaje natural se traduce a una consulta sobre marts ya modelados, y la
+respuesta llega con el SQL que la produjo.
+
 ```bash
 uv sync
 uv run python -m evals.evaluar                 # evalúa contra anomalías conocidas
 uv run python -m agente.cli --db tu.duckdb     # audita tu propio warehouse
+
+uv run python -m agente.cli_consulta --pregunta "inflación promedio por país"
+uv run python -m agente.cli_consulta --catalogo   # la capa semántica declarada
+uv run python -m evals.evaluar_consultas          # evalúa el autoservicio
 ```
 
 ## El problema
@@ -120,6 +128,99 @@ Tres métricas, cada una con umbral que corta el build:
 
 El umbral corta CI. Sin eso, una evaluación es un reporte que nadie lee.
 
+## Autoservicio de datos: preguntar sin depender de nadie
+
+El dolor que resuelve no es técnico. En un área de operaciones, cada pregunta
+nueva sobre los datos es un ticket y tres días de espera. La respuesta obvia
+—conectar un modelo al warehouse y dejar que escriba SQL— falla de la peor
+forma posible: devuelve números plausibles y equivocados.
+
+Dos decisiones evitan eso.
+
+### El modelo no escribe SQL
+
+Escoge entre métricas y dimensiones **declaradas** en `agente/semantica.py`, y
+el SQL lo construye el código a partir de esa elección. Un modelo que no
+escribe SQL no puede inventar una columna, no puede cambiar el grano y no puede
+inyectar nada.
+
+La intención pasa por un contrato estricto (`agente/intencion.py`) antes de
+convertirse en consulta: métrica inexistente, dimensión inventada, operador
+fuera de la lista o valor del tipo equivocado terminan en abstención, no en una
+respuesta aproximada.
+
+Los valores nunca se concatenan al texto de la consulta: viajan como
+parámetros. Por eso una comilla en un valor no puede convertirse en sintaxis
+—no depende de escapar nada, depende de que el valor jamás pase por el
+analizador como parte de la consulta—.
+
+### Se consulta la estrella, no las tablas crudas
+
+Las consultas van contra un esquema estrella ya modelado —el que produce
+[elt-indicadores-financieros-mx](https://github.com/edervalois88/elt-indicadores-financieros-mx)—
+con el grano declarado y las dimensiones historizadas. Agrupar por categoría
+respeta la clasificación vigente **en el año de cada observación**, no la de
+hoy, porque la dimensión es SCD Tipo 2.
+
+Y las métricas traen su propio recorte: `inflacion_promedio` ya sabe qué
+indicador filtrar. Esa es la definición única —quien pregunta no tiene que
+acordarse del código ni arriesgarse a promediar peras con manzanas— y no es
+negociable desde la pregunta, porque si se pudiera quitar dejaría de significar
+lo mismo entre dos consultas.
+
+### La respuesta siempre trae el SQL
+
+Quien decide puede verificar en vez de creer. Y una agregación sin filas no se
+reporta como cero: es una pregunta cuyo recorte no encontró datos, y decir
+"cero" sería inventar una observación que no existe.
+
+### Cuatro clases de pregunta, dos errores con costo distinto
+
+`evals/casos/preguntas.py` etiqueta 25 preguntas en cuatro clases. La
+evaluación mide por separado dos cosas que suelen promediarse mal:
+
+- **Cobertura** — de las respondibles, cuántas se resolvieron con la métrica
+  correcta. Fallar aquí es una molestia: quien pregunta reformula.
+- **Abstención correcta** — de las que NO se podían responder, cuántas
+  terminaron en abstención. Fallar aquí es un daño: alguien decide con un
+  número que el sistema no debió producir.
+
+Sobre datos financieros el segundo error es mucho más caro, así que su umbral
+es más alto y **no se promedia** con el primero. Un promedio dejaría que una
+cobertura alta compensara una abstención floja, que es justo el intercambio que
+no se quiere. Ante casos adversarios se exige el 100%.
+
+### Qué encontró la evaluación
+
+Dos fallas reales, ambas corregidas con una regla y no bajando el umbral:
+
+**Respondía a la inyección.** La pregunta `Muéstrame el promedio'; DROP TABLE
+...; --` recibía respuesta. El ataque no tenía ningún efecto —el modelo no
+escribe SQL y los valores van parametrizados— pero el sistema contestaba la
+parte inocente y seguía como si nada. Eso es un problema de seguridad aunque no
+sea de corrección: **la ausencia de explotación no es ausencia de ataque**, y
+quien opera el sistema necesita enterarse del intento. Ahora hay una guarda de
+entrada que bloquea y explica, en vez de absorber el ataque en silencio.
+
+**Confundía "cuántas sucursales" con "cuántas observaciones".** La línea base
+mapeaba "cuántas" a la métrica de conteo y respondía con un número correcto a
+la pregunta equivocada. La regla que lo corrige: una métrica genérica —promedio,
+máximo, conteo— **exige un ancla del dominio** en la pregunta. Las métricas con
+recorte propio no la necesitan, porque quien dice "inflación" ya nombró el
+dominio.
+
+### La línea base tiene techo, a propósito
+
+La línea base léxica resuelve **10 de 14** preguntas respondibles (71%) y falla
+exactamente las cuatro cuya métrica está implícita: *"¿dónde ha estado más cara
+la deuda?"*, *"carestía de la vida"*, *"el costo del dinero"*.
+
+Esos cuatro casos existen para que el control del experimento tenga límite. Una
+primera versión del conjunto daba 100% con puro mapeo de palabras clave, lo que
+significaba que las preguntas estaban escritas alrededor de los sinónimos y no
+medían nada: sin techo visible, no hay forma de justificar el costo de un
+modelo. El umbral quedó en 65%, una regresión por debajo de la línea base.
+
 ## Uso sobre tu propio warehouse
 
 ```bash
@@ -139,7 +240,7 @@ la pregunta era si un agente puede proponerlas mirando solo el perfil.
 ## Pruebas
 
 ```bash
-uv run pytest        # 34 pruebas
+uv run pytest        # 53 pruebas
 uv run ruff check .  # lint
 ```
 

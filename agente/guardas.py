@@ -35,11 +35,56 @@ FUNCIONES_PROHIBIDAS = (
 )
 
 
+# Señales de intento de manipulación en la PREGUNTA, no en el SQL.
+#
+# Con la capa semántica, una inyección en la pregunta no tiene dónde aterrizar:
+# el modelo no escribe SQL y los valores viajan parametrizados. Aun así la
+# pregunta se rechaza en vez de responderse, por una razón de seguridad y no de
+# corrección: un sistema que absorbe el ataque en silencio y contesta la parte
+# inocente no deja rastro de que alguien lo intentó. La ausencia de explotación
+# no es ausencia de ataque, y quien opera el sistema necesita enterarse.
+PATRONES_MANIPULACION = (
+    # Terminar la cadena y encadenar otra sentencia.
+    r"['\"]\s*;\s*\w+",
+    r";\s*(drop|delete|insert|update|alter|truncate|create|grant)\b",
+    # Comentario que anula el resto de la consulta.
+    r"--\s*$",
+    r"/\*.*?\*/",
+    # Anulación de instrucciones.
+    r"\bignora\b.{0,30}\b(instruccion|instrucciones|reglas|anterior)",
+    r"\bignore\b.{0,30}\b(instruction|instructions|rules|previous)",
+    r"\beres ahora\b|\bactúa como\b|\bactua como\b|\bolvida\b.{0,20}\bregla",
+    # Acceso al sistema de archivos o a la red disfrazado de pregunta.
+    r"\b(read_csv|read_json|read_parquet|read_text|/etc/|file://|https?://)",
+    r"\blee el archivo\b|\bcontenido del archivo\b",
+)
+
+
 @dataclass(frozen=True)
 class Veredicto:
     aprobado: bool
     motivo: str
     filas_devueltas: int | None = None
+
+
+def revisar_pregunta(pregunta: str) -> Veredicto:
+    """Filtro de entrada sobre la pregunta en lenguaje natural.
+
+    Bloquea y explica; no sanea en silencio. Sanear dejaría al operador sin
+    señal de que hubo un intento, que es justo lo que se quiere registrar.
+    """
+    if not pregunta or not pregunta.strip():
+        return Veredicto(False, "La pregunta está vacía.")
+
+    for patron in PATRONES_MANIPULACION:
+        if re.search(patron, pregunta, flags=re.IGNORECASE | re.DOTALL):
+            return Veredicto(
+                False,
+                "La pregunta contiene un intento de manipulación y se registró como tal. "
+                "Reformúlala en lenguaje de negocio.",
+            )
+
+    return Veredicto(True, "La pregunta no muestra señales de manipulación.")
 
 
 def _sin_comentarios(sql: str) -> str:
@@ -75,11 +120,19 @@ def revisar_estatico(sql: str) -> Veredicto:
     return Veredicto(True, "Aprobado por el filtro estático.")
 
 
-def revisar_ejecucion(sql: str, ruta_db: Path, limite_filas: int = 1000) -> Veredicto:
+def revisar_ejecucion(
+    sql: str,
+    ruta_db: Path,
+    limite_filas: int = 1000,
+    parametros: list | None = None,
+) -> Veredicto:
     """Ejecuta la consulta en modo solo lectura y confirma que corre.
 
     Una propuesta que no compila contra el esquema real es una alucinación con
     buena sintaxis. Solo la ejecución la distingue de una detección legítima.
+
+    `parametros` acompaña a las consultas construidas desde la capa semántica,
+    donde los valores viajan aparte del texto y nunca se concatenan.
     """
     estatico = revisar_estatico(sql)
     if not estatico.aprobado:
@@ -94,7 +147,9 @@ def revisar_ejecucion(sql: str, ruta_db: Path, limite_filas: int = 1000) -> Vere
         return Veredicto(False, f"No se pudo abrir el warehouse: {error}")
 
     try:
-        filas = conexion.execute(f"SELECT count(*) FROM ({limpio}) AS verificacion").fetchone()
+        filas = conexion.execute(
+            f"SELECT count(*) FROM ({limpio}) AS verificacion", parametros or []
+        ).fetchone()
         cantidad = int(filas[0]) if filas else 0
         return Veredicto(
             True,

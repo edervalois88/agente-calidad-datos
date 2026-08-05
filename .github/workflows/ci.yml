@@ -47,6 +47,13 @@ jobs:
       - name: Línea base determinista
         run: uv run python -m evals.evaluar --proveedor heuristico
 
+      # Autoservicio de datos. Mismo criterio: la línea base léxica es el
+      # control y corre sin credenciales. Su umbral de abstención ante casos
+      # adversarios es del 100%, así que este paso también es una prueba de
+      # seguridad y no solo de calidad.
+      - name: Autoservicio, línea base léxica
+        run: uv run python -m evals.evaluar_consultas --proveedor lexico
+
       # El agente real solo corre cuando hay credencial configurada en el
       # repositorio. El umbral corta el build: una evaluación que solo informa
       # es un reporte que nadie lee.
@@ -55,6 +62,12 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: uv run python -m evals.evaluar --proveedor claude
+
+      - name: Autoservicio con Claude
+        if: ${{ env.ANTHROPIC_API_KEY != '' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.evaluar_consultas --proveedor claude
 
       - name: Publicar métricas
         if: always()
